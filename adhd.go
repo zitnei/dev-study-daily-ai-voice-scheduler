@@ -2,19 +2,25 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
+	"math"
+	"math/rand"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
-	"math/rand"
 )
 
 // ======= 設定セクション =======
 var FirstVoiceID = 3 // 例: ずんだもん（固定）
 var AllVoices = []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11} // 全キャラ一覧
+const logFile = "log.txt"
+const levelFile = "level.json"
+const MaxLevel = 100
 // ===========================
 
 // speakVoicevox: VOICEVOXエンジンへ音声生成リクエストを送り、再生まで行う
@@ -49,7 +55,6 @@ func speakVoicevox(text string, speaker int) error {
 		return fmt.Errorf("failed to write wav: %v", err)
 	}
 
-	// PowerShellで直接再生（外部プレイヤーなし）
 	if _, err := exec.LookPath("powershell"); err == nil {
 		cmd := exec.Command("powershell", "-c",
 			fmt.Sprintf(`$p = New-Object Media.SoundPlayer "%s"; $p.PlaySync()`, filename))
@@ -65,7 +70,118 @@ func speakVoicevox(text string, speaker int) error {
 	return nil
 }
 
-// ランダムに n 個の声IDを選ぶ関数
+// ===== 新機能追加セクション =====
+
+type LevelData struct {
+	Level     int `json:"level"`
+	Exp       int `json:"exp"`
+	NextLevel int `json:"next_level"`
+}
+
+func loadLevel() LevelData {
+	data := LevelData{Level: 1, Exp: 0, NextLevel: 100}
+	file, err := os.ReadFile(levelFile)
+	if err == nil {
+		json.Unmarshal(file, &data)
+	}
+	return data
+}
+func saveLevel(d LevelData) {
+	b, _ := json.MarshalIndent(d, "", "  ")
+	os.WriteFile(levelFile, b, 0644)
+}
+
+// 1日ごとにログ追加
+func appendDailyLog() {
+	now := time.Now()
+	message := fmt.Sprintf("%s 今日も1歩前進しました。\n", now.Format("2006-01-02"))
+	f, _ := os.OpenFile(logFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	defer f.Close()
+	f.WriteString(message)
+	fmt.Println("✅ ログ記録:", message)
+}
+
+// ログの日数カウント
+func getDaysCount() int {
+	data, err := os.ReadFile(logFile)
+	if err != nil {
+		return 1
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	return len(lines)
+}
+
+// 30日後に棒グラフ出力
+func showProgressGraph() {
+	data, err := os.ReadFile(logFile)
+	if err != nil {
+		return
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) < 30 {
+		return
+	}
+	fmt.Println("\n📊 30日間の成長グラフ:")
+	for _, line := range lines[len(lines)-30:] {
+		fmt.Printf("%s %s\n", line[:10], strings.Repeat("■", rand.Intn(10)+1))
+	}
+	fmt.Println()
+}
+
+// 💥経験値システム（日数倍・難易度上昇・Lv100制限・特別音声あり）
+func addExperience(exp int) {
+	data := loadLevel()
+	if data.Level >= MaxLevel {
+		fmt.Println("🏆 最大レベル到達！")
+		speakVoicevox("おめでとうございます。あなたは最大レベルです！", FirstVoiceID)
+		return
+	}
+
+	// 📈 日数ごとに倍化（2^(日数-1)）
+	days := getDaysCount()
+	expBonus := exp * int(math.Pow(2, float64(days-1)))
+	data.Exp += expBonus
+	fmt.Printf("💫 経験値獲得: %d (x%d日ボーナス!)\n", expBonus, days)
+
+	// 難易度上昇
+	difficulty := 1.0 + float64(days)*0.05
+	required := int(math.Round(float64(data.NextLevel) * difficulty))
+
+	for data.Exp >= required && data.Level < MaxLevel {
+		data.Exp -= required
+		data.Level++
+		data.NextLevel = int(float64(data.NextLevel) * 1.15)
+
+		fmt.Printf("🎉 レベルアップ！ Lv.%d（次: %d）\n", data.Level, data.NextLevel)
+		speakVoicevox(fmt.Sprintf("レベル%dに上がりました！", data.Level), FirstVoiceID)
+
+		// 🎁 Lv10ごとに特別メッセージ
+		if data.Level%10 == 0 {
+			msg := fmt.Sprintf("すごい！レベル%d到達です！努力の成果が出ています！", data.Level)
+			fmt.Println("💎 特別報酬:", msg)
+			speakVoicevox(msg, FirstVoiceID)
+		}
+
+		required = int(math.Round(float64(data.NextLevel) * difficulty))
+	}
+
+	saveLevel(data)
+}
+
+// 朝・昼・夜メッセージ
+func getTimeMessage() string {
+	h := time.Now().Hour()
+	if h >= 5 && h < 11 {
+		return "おはようございます。今日は何を学びましょうか？"
+	} else if h >= 11 && h < 18 {
+		return "こんにちは。午後も一歩ずつ進みましょう。"
+	} else {
+		return "こんばんは。今日はもう十分頑張りましたね。"
+	}
+}
+
+// ===== 元の構成（保持） =====
+
 func pickRandomVoices(n int, voices []int) []int {
 	if n > len(voices) {
 		n = len(voices)
@@ -77,8 +193,12 @@ func pickRandomVoices(n int, voices []int) []int {
 func main() {
 	rand.Seed(time.Now().UnixNano())
 
+	appendDailyLog()
+	showProgressGraph()
+
+	baseMessage := getTimeMessage()
+
 	today := time.Now().Day()
-	var baseMessage string
 	var messages []string
 
 	commonMessages := []string{
@@ -114,41 +234,35 @@ func main() {
 	}
 
 	if today%2 == 0 {
-		baseMessage = "おはようございます。今日はPython勉強の日です。"
+		baseMessage += "今日は開発の日です。"
 		messages = append([]string{
 			"集中して学びましょう。",
-			"焦らず一歩ずつ進みましょう。",
 			"新しいことに挑戦する日です。",
-			"ステップアップのチャンスです。",
+			"焦らず一歩ずつ進みましょう。",
 		}, commonMessages...)
 	} else {
-		baseMessage = "おはようございます。今日は開発の日です。"
+		baseMessage += "今日はPython勉強の日です。"
 		messages = append([]string{
 			"良いアイデアを形にしましょう。",
 			"今日も一歩前進です。",
 			"プログラミングを楽しみましょう。",
-			"集中力を大事にしましょう。",
 		}, commonMessages...)
 	}
 
 	fmt.Printf("1回目（固定）: 声ID%d → %s\n", FirstVoiceID, baseMessage)
-	if err := speakVoicevox(baseMessage, FirstVoiceID); err != nil {
-		fmt.Println("エラー:", err)
-	}
+	speakVoicevox(baseMessage, FirstVoiceID)
 
 	time.Sleep(1500 * time.Millisecond)
 
-	// --- ランダムに5つの声を選んで喋らせる ---
 	randomVoices := pickRandomVoices(5, append([]int{}, AllVoices...))
 	fmt.Printf("選ばれた声ID: %v\n", randomVoices)
 
 	for i, voice := range randomVoices {
 		msg := messages[rand.Intn(len(messages))]
 		fmt.Printf("%d回目: 声ID%d → %s\n", i+2, voice, msg)
-		if err := speakVoicevox(msg, voice); err != nil {
-			fmt.Println("エラー:", err)
-		}
+		speakVoicevox(msg, voice)
 		time.Sleep(1500 * time.Millisecond)
+		addExperience(20)
 	}
 
 	fmt.Println("完了しました。")
